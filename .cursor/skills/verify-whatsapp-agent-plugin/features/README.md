@@ -17,12 +17,12 @@ Use this index to map the [verification skill](../SKILL.md) transcript to user-v
 ## Proof and reporting
 
 - Record each action, its response, and any observable state used to confirm it.
-- Report a tool error even when the run continues through other checks.
+- Use the final `SUMMARY:` and `FAILED:` lines to report outcomes. The [known findings](../SKILL.md#known-findings) count as failures.
 - Mark paired entry points as blocked with the observed refusal and the missing precondition.
 
 ## Features
 
 - [Bridge health and access](bridge-health.md) covers fresh startup, health, and REST access checks.
-- [Search the local index](local-index.md) covers MCP discovery and chat, message, and event results.
-- [Media, backfill, and groups](bridge-actions.md) covers cached media and the disconnected boundaries for bridge operations.
+- [Search the local index](local-index.md) checks MCP discovery and empty and seeded queries. Discovery and empty `list_chats` pass on the base revision. Five queries fail output validation.
+- [Media, backfill, and groups](bridge-actions.md) checks REST cache retrieval, compares it with MCP `download_media`, and checks disconnected refusals for backfill and group info. Only the MCP cached-media comparison fails on the base revision.
 - [Watchdog decisions](watchdog.md) covers keepalive signals, restart markers, and pure decision output.

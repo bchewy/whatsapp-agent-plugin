@@ -27,7 +27,9 @@ VENDOR = REPO / "whatsapp/build/vendor/whatsapp-mcp"
 BRIDGE = VENDOR / "whatsapp-bridge"
 MCP = VENDOR / "whatsapp-mcp-server"
 WATCHDOG = REPO / "whatsapp/scripts/watchdog.sh"
+RUNTIME_PREFIX = "wa-verify-run-"
 CHAT = "verification@g.us"
+MEDIA_MESSAGE = "fixture-media"
 MEDIA = "verification.txt"
 MEDIA_BYTES = b"synthetic cached media\n"
 
@@ -37,7 +39,36 @@ def require(condition, detail):
         raise RuntimeError(detail)
 
 
-def run(emit, args, *, cwd, stdin=None, expected=0):
+class Checks:
+    def __init__(self, emit):
+        self.emit = emit
+        self.results = {}
+
+    def fail(self, name, error):
+        self.results[name] = False
+        self.emit(f"FAIL {name} ({type(error).__name__}): {error}")
+
+    @contextmanager
+    def check(self, name):
+        try:
+            yield
+        except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:
+            self.fail(name, error)
+            if not isinstance(error, Exception):
+                raise
+        else:
+            self.results[name] = True
+            self.emit(f"PASS {name}")
+
+    def summarize(self):
+        failures = [name for name, passed in self.results.items() if not passed]
+        self.emit(f"SUMMARY: {len(self.results) - len(failures)} pass / {len(failures)} fail")
+        if failures:
+            self.emit(f"FAILED: {', '.join(failures)}")
+        return int(bool(failures))
+
+
+def run(emit, args, *, cwd, stdin=None, expected=(0,)):
     emit(f"$ (cd {shlex.quote(str(cwd))} && {shlex.join(args)})")
     result = subprocess.run(
         args, cwd=cwd, input=stdin, text=True, capture_output=True, check=False
@@ -46,8 +77,8 @@ def run(emit, args, *, cwd, stdin=None, expected=0):
         if output.strip():
             emit(output.rstrip())
     emit(f"exit {result.returncode}")
-    require(result.returncode == expected, f"Expected exit {expected}")
-    return result.stdout
+    require(result.returncode in expected, f"Expected exit {' or '.join(map(str, expected))}")
+    return result
 
 
 @contextmanager
@@ -103,26 +134,33 @@ def doctor(emit, process, port):
             "Offline health must report an unpaired client")
 
 
-def drive_rest(emit):
-    request(emit, "/api/health", 401, auth="none")
-    request(emit, "/api/health", 401, auth="bearer")
-    request(emit, "/api/health", 405, method="POST")
+def drive_rest(checks):
+    emit = checks.emit
+    with checks.check("REST health missing token"):
+        request(emit, "/api/health", 401, auth="none")
+    with checks.check("REST health bearer token refusal"):
+        request(emit, "/api/health", 401, auth="bearer")
+    with checks.check("REST health method refusal"):
+        request(emit, "/api/health", 405, method="POST")
     for route in (
         "send", "download", "events/backfill", "groups/info", "groups/invite-link",
         "groups/create", "groups/leave", "groups/participants/add", "groups/participants/remove",
     ):
-        request(emit, f"/api/{route}", 401, method="POST", auth="none", payload="{}")
-        request(emit, f"/api/{route}", 400, method="POST", payload="{}")
+        with checks.check(f"REST {route} missing token"):
+            request(emit, f"/api/{route}", 401, method="POST", auth="none", payload="{}")
+        with checks.check(f"REST {route} required fields"):
+            request(emit, f"/api/{route}", 400, method="POST", payload="{}")
 
     for route, field, detail in (
         ("events/backfill", "chat_jid", "Client is not connected to WhatsApp"),
         ("groups/info", "group_jid", "Not connected to WhatsApp"),
     ):
-        body = request(emit, f"/api/{route}", 500, method="POST",
-                       payload=json.dumps({field: CHAT}))
-        result = json.loads(body)
-        require(result.get("success") is False and result.get("message") == detail,
-                f"Unexpected disconnected response from {route}")
+        with checks.check(f"REST {route} disconnected refusal"):
+            body = request(emit, f"/api/{route}", 500, method="POST",
+                           payload=json.dumps({field: CHAT}))
+            result = json.loads(body)
+            require(result.get("success") is False and result.get("message") == detail,
+                    f"Unexpected disconnected response from {route}")
 
 
 def seed_store(store):
@@ -133,7 +171,7 @@ def seed_store(store):
             """INSERT INTO messages
                (id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            ("fixture-media", CHAT, "fixture@s.whatsapp.net", "Verification caption", when, 0, "document", MEDIA),
+            (MEDIA_MESSAGE, CHAT, "fixture@s.whatsapp.net", "Verification caption", when, 0, "document", MEDIA),
         )
         db.execute(
             """INSERT INTO events (id, chat_jid, sender, timestamp, is_from_me, name, is_canceled)
@@ -146,10 +184,7 @@ def seed_store(store):
     return cached_file
 
 
-async def drive_mcp():
-    from mcp import ClientSession, StdioServerParameters
-    from mcp.client.stdio import stdio_client
-
+def mcp_probe():
     # The SDK constructs the stdio child environment from an allowlist.
     keys = (
         "WHATSAPP_MCP_STORE_DIR", "WHATSAPP_BRIDGE_PORT", "WHATSAPP_BRIDGE_BIN",
@@ -158,7 +193,7 @@ async def drive_mcp():
     )
     env = {key: os.environ[key] for key in keys}
     scratch = Path(env["TMPDIR"])
-    require(scratch.parent == Path("/tmp") and scratch.name.startswith("wa-pstack-codex-run-")
+    require(scratch.parent == Path("/tmp") and scratch.name.startswith(RUNTIME_PREFIX)
             and scratch.resolve() == scratch
             and env["WHATSAPP_BRIDGE_SUPPRESS_QR"] == "1"
             and 0 < int(env["WHATSAPP_BRIDGE_PORT"]) < 65536 and env["WHATSAPP_BRIDGE_PORT"] != "8080",
@@ -168,85 +203,118 @@ async def drive_mcp():
         ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state"),
     ):
         require(Path(env[key]).resolve() == scratch / name, f"Unexpected verification path for {key}")
+
+    checks = Checks(print)
+    with checks.check("MCP stdio session"):
+        asyncio.run(drive_mcp(checks, env))
+    (scratch / "mcp-results.json").write_text(json.dumps(checks.results))
+    return int(not all(checks.results.values()))
+
+
+async def drive_mcp(checks, env):
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    emit = checks.emit
     params = StdioServerParameters(
         command=sys.executable, args=["-u", "main.py"], cwd=str(MCP),
         env=env,
     )
     async with asyncio.timeout(30), stdio_client(params) as (read, write), ClientSession(read, write) as session:
-        info = await session.initialize()
-        require(info.serverInfo.name == "whatsapp", "Unexpected MCP server")
-        tools = await session.list_tools()
-        print(f"MCP {version('mcp')} server {info.serverInfo.name} tools/list -> "
-              + ", ".join(tool.name for tool in tools.tools))
+        with checks.check("MCP tool discovery"):
+            info = await session.initialize()
+            require(info.serverInfo.name == "whatsapp", "Unexpected MCP server")
+            tools = await session.list_tools()
+            emit(f"MCP {version('mcp')} server {info.serverInfo.name} tools/list -> "
+                 + ", ".join(tool.name for tool in tools.tools))
+        if not checks.results["MCP tool discovery"]:
+            return
 
-        async def call(name, *, schema_error=None, **args):
+        async def call(name, **args):
             result = await session.call_tool(name, args)
+            if result.isError:
+                error = "\n".join(item.text for item in result.content if item.type == "text")
+                raise RuntimeError(f"{name} {args} -> {error or 'MCP tool error'}")
             data = result.structuredContent
-            if result.isError and schema_error:
-                error = " ".join(item.text for item in result.content if item.type == "text")
-                if f"for {name}Output" in error and f"type={schema_error}," in error:
-                    print(f"MCP {name} {args} -> FAIL (base output schema)\n{error}")
-                    return None
-            require(not result.isError and data is not None, f"{name}: {result.content}")
-            print(f"MCP {name} {args} -> {json.dumps(data)}")
+            require(data is not None, f"{name} returned no structured content")
+            emit(f"MCP {name} {args} -> {json.dumps(data)}")
             return data.get("result", data)
 
-        require(await call("list_chats") == [], "Expected an empty chat index")
+        with checks.check("MCP list_chats empty index"):
+            require(await call("list_chats") == [], "Expected an empty chat index")
         for tool, args, empty in (
             ("list_messages", {"include_context": False}, "No messages to display."),
             ("list_events", {}, "No events to display."),
         ):
-            result = await call(tool, schema_error="list_type", **args)
-            if result is not None:
+            with checks.check(f"MCP {tool} empty index"):
+                result = await call(tool, **args)
                 require(result == [] or isinstance(result, str) and result.startswith(empty),
                         f"Expected an empty index from {tool}")
 
-        cached = seed_store(Path(os.environ["WHATSAPP_MCP_STORE_DIR"]))
-        chats = await call("list_chats", query="Verification chat", schema_error="dict_type")
-        if chats is not None:
+        with checks.check("Seed synthetic local index and cached file"):
+            cached = seed_store(Path(env["WHATSAPP_MCP_STORE_DIR"]))
+        if not checks.results["Seed synthetic local index and cached file"]:
+            return
+
+        with checks.check("MCP list_chats seeded index"):
+            chats = await call("list_chats", query="Verification chat")
             require(len(chats) == 1 and chats[0]["jid"] == CHAT, "Fixture chat did not match")
         for tool, args, markers in (
             ("list_messages", {"query": "Verification caption", "include_context": False},
-             ("fixture-media", "document", "Verification caption")),
+             (MEDIA_MESSAGE, "document", "Verification caption")),
             ("list_events", {"query": "Verification event"}, ("fixture-event", "Verification event")),
         ):
-            result = await call(tool, chat_jid=CHAT, schema_error="list_type", **args)
-            if result is not None:
+            with checks.check(f"MCP {tool} seeded index"):
+                result = await call(tool, chat_jid=CHAT, **args)
                 require(all(marker in json.dumps(result) for marker in markers),
                         f"Fixture did not match for {tool}")
-        backfill = await call("backfill_events", chat_jid=CHAT)
-        require(backfill["success"] is False and "HTTP 503" in backfill["message"], "Expected MCP backfill health refusal")
-        download = await call("download_media", message_id="fixture-media", chat_jid=CHAT)
-        require(download["success"] is False, "Expected MCP download health refusal")
+        with checks.check("MCP backfill_events disconnected refusal"):
+            backfill = await call("backfill_events", chat_jid=CHAT)
+            require(backfill["success"] is False and "HTTP 503" in backfill["message"],
+                    "Expected MCP backfill health refusal")
 
-        body = request(print, "/api/download", 200, method="POST",
-                       payload=json.dumps({"message_id": "fixture-media", "chat_jid": CHAT}))
-        result = json.loads(body)
-        require(result["success"] is True and Path(result["path"]) == cached and cached.read_bytes() == MEDIA_BYTES,
-                "REST did not return the existing cached fixture")
-    print("MCP stdio session closed")
+        fixture = {"message_id": MEDIA_MESSAGE, "chat_jid": CHAT}
+        with checks.check("REST cached media"):
+            body = request(emit, "/api/download", 200, method="POST", payload=json.dumps(fixture))
+            result = json.loads(body)
+            require(result["success"] is True and result["filename"] == MEDIA and Path(result["path"]) == cached
+                    and cached.read_bytes() == MEDIA_BYTES, "REST did not return the existing cached fixture")
+        with checks.check("MCP download_media cached fixture"):
+            download = await call("download_media", **fixture)
+            require(checks.results["REST cached media"], "The REST cached-media baseline failed")
+            require(download.get("success") is True,
+                    f"REST returned HTTP 200 and matching bytes; MCP returned {json.dumps(download)}")
+            mcp_file = Path(download["file_path"])
+            require(mcp_file == cached and mcp_file.read_bytes() == MEDIA_BYTES,
+                    "MCP did not return the same cached path and bytes as REST")
+    emit("MCP stdio session closed")
 
 
-def drive_watchdog(emit, scratch):
+def drive_watchdog(checks, scratch):
+    emit = checks.emit
     before = set(scratch.rglob("*"))
     suspect = "[Client WARN] Keepalive timed out\n"
-    emit(f"scan-log stdin: {suspect.strip()}")
-    run(emit, ["bash", str(WATCHDOG), "scan-log"], cwd=scratch, stdin=suspect)
-    emit("scan-log stdin: the same warning followed by RESTART: fixture")
-    run(emit, ["bash", str(WATCHDOG), "scan-log"], cwd=scratch,
-        stdin=suspect + "RESTART: fixture\n", expected=1)
+    with checks.check("Watchdog scan-log keepalive warning"):
+        emit(f"scan-log stdin: {suspect.strip()}")
+        run(emit, ["bash", str(WATCHDOG), "scan-log"], cwd=scratch, stdin=suspect)
+    with checks.check("Watchdog scan-log restart marker"):
+        emit("scan-log stdin: the same warning followed by a restart marker")
+        run(emit, ["bash", str(WATCHDOG), "scan-log"], cwd=scratch,
+            stdin=suspect + "RESTART: fixture\n", expected=(1,))
     for log_suspect, action in (("1", "restart"), ("0", "ok")):
-        decision = run(emit, [
-            "env", "WHATSAPP_WATCHDOG_SIGNAL_STALE_SEC=1200", "WHATSAPP_WATCHDOG_STALE_SEC=3600",
-            "WD_HEALTH_CODE=503", "WD_HEALTH_OK=0", "WD_ALIVE=1", "WD_STALE=1201",
-            "WD_SINCE_RESTART=0", "WD_HAS_MARKER=0", f"WD_LOG_SUSPECT={log_suspect}",
-            "WD_OUTDATED=0", "WD_OUTDATED_RECENT=0", "bash", str(WATCHDOG), "decide",
-        ], cwd=scratch)
-        require(decision.startswith(action + "\t"), f"Expected watchdog action {action}")
-    require(set(scratch.rglob("*")) == before, "Watchdog left files in the disposable environment")
+        with checks.check(f"Watchdog decide {action}"):
+            decision = run(emit, [
+                "env", "WHATSAPP_WATCHDOG_SIGNAL_STALE_SEC=1200", "WHATSAPP_WATCHDOG_STALE_SEC=3600",
+                "WD_HEALTH_CODE=503", "WD_HEALTH_OK=0", "WD_ALIVE=1", "WD_STALE=1201",
+                "WD_SINCE_RESTART=0", "WD_HAS_MARKER=0", f"WD_LOG_SUSPECT={log_suspect}",
+                "WD_OUTDATED=0", "WD_OUTDATED_RECENT=0", "bash", str(WATCHDOG), "decide",
+            ], cwd=scratch).stdout
+            require(decision.startswith(action + "\t"), f"Expected watchdog action {action}")
+    with checks.check("Watchdog pure modes filesystem"):
+        require(set(scratch.rglob("*")) == before, "Watchdog left files in the disposable environment")
 
 
-def verify(emit, scratch):
+def configure_runtime(scratch):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -265,88 +333,155 @@ def verify(emit, scratch):
         ("UV_CACHE_DIR", "uv-cache"), ("XDG_CACHE_HOME", "cache"),
     ):
         os.environ.setdefault(key, str(scratch / path))
+    return port
 
-    run(emit, ["ss", "-ltn", "sport = :8080"], cwd=REPO)
-    try:
+
+def drive_bridge(checks, scratch, port, requirements):
+    emit = checks.emit
+    binary = scratch / "whatsapp-bridge"
+    with checks.check("Production bridge build"):
         run(emit, ["go", "build", "-o", str(binary), "."], cwd=BRIDGE)
-        startup_log = scratch / "startup.log"
-        with bridge_process(emit, [str(binary)], startup_log, scratch) as process:
-            require(process.wait(timeout=10) == 0, "Production bridge exited with an error")
-        # Emit only the expected startup condition, keeping raw startup logs private.
-        require("WhatsApp is not paired" in startup_log.read_bytes().decode(errors="replace"),
-                "Production bridge did not report the expected unpaired state")
-        require((store / "messages.db").is_file(), "Production bridge did not initialize its message store")
-        require(not run(emit, ["ss", "-H", "-ltn", f"sport = :{port}"], cwd=REPO),
-                "Unexpected listener after the unpaired startup")
-        emit("Production bridge initialized its store and exited without opening REST (WhatsApp is not paired)")
+    if checks.results["Production bridge build"]:
+        with checks.check("Production bridge unpaired startup"):
+            startup_log = scratch / "startup.log"
+            with bridge_process(emit, [str(binary)], startup_log, scratch) as process:
+                require(process.wait(timeout=10) == 0, "Production bridge exited with an error")
+            require("WhatsApp is not paired" in startup_log.read_bytes().decode(errors="replace"),
+                    "Production bridge did not report the expected unpaired state")
+            require((scratch / "store" / "messages.db").is_file(),
+                    "Production bridge did not initialize its message store")
+            require(not run(emit, ["ss", "-H", "-ltn", f"sport = :{port}"], cwd=REPO).stdout,
+                    "Unexpected listener after the unpaired startup")
+            emit("Production bridge initialized its store and exited without opening REST (WhatsApp is not paired)")
 
+    harness = scratch / "offline-rest.test"
+    with checks.check("Offline REST harness build"):
         overlay = scratch / "overlay.json"
         overlay.write_text(json.dumps({"Replace": {
             str(BRIDGE / "offline_rest_test.go"): str(SKILL / "offline_rest_test.go"),
         }}))
-        harness = scratch / "offline-rest.test"
         run(emit, ["go", "test", "-c", "-overlay", str(overlay), "-o", str(harness), "."], cwd=BRIDGE)
-        requirements = scratch / "mcp-requirements.txt"
-        project = tomllib.loads((MCP / "pyproject.toml").read_text())["project"]
-        requirements.write_text("\n".join(project["dependencies"]) + "\n")
-        rest_log = scratch / "offline-rest.log"
+    if not checks.results["Offline REST harness build"]:
+        return
+
+    rest_log = scratch / "offline-rest.log"
+    with checks.check("Offline REST harness lifecycle"):
         try:
             with bridge_process(emit, [str(harness), "-test.run=^TestServeOfflineREST$"],
                                 rest_log, scratch) as process:
-                doctor(emit, process, port)
-                drive_rest(emit)
-                run(emit, ["uv", "run", "--no-project", "--with", "mcp<2", "--with-requirements", str(requirements),
-                           "python", "-u", str(SKILL / "verify.py"), "--mcp-probe"], cwd=MCP)
+                with checks.check("Offline REST doctor"):
+                    doctor(emit, process, port)
+                if checks.results["Offline REST doctor"]:
+                    drive_rest(checks)
+                    if checks.results["MCP dependencies"]:
+                        run_mcp_probe(checks, scratch, requirements)
+            require(process.returncode == 0, f"Offline REST harness exited with {process.returncode}")
         finally:
             if rest_log.is_file():
-                emit(rest_log.read_text().rstrip())
+                for line in rest_log.read_text().splitlines():
+                    emit(f"Offline REST harness log | {line}")
 
-        drive_watchdog(emit, scratch)
-        run(emit, ["go", "test", "./..."], cwd=BRIDGE)
-        run(emit, [
-            "uv", "run", "--no-project", "--with", "pytest", "--with", "jsonschema",
-            "--with", "mcp<2", "--with-requirements", str(requirements),
-            "pytest", "-q", "-p", "no:cacheprovider", "tests", str(MCP / "tests"),
-        ], cwd=REPO)
+
+def run_mcp_probe(checks, scratch, requirements):
+    with checks.check("MCP probe results"):
+        probe = run(checks.emit, [
+            "uv", "run", "--no-project", "--with", "mcp<2", "--with-requirements", str(requirements),
+            "python", "-u", str(SKILL / "verify.py"), "--mcp-probe",
+        ], cwd=MCP, expected=(0, 1))
+        results = json.loads((scratch / "mcp-results.json").read_text())
+        require(isinstance(results, dict) and results and all(type(value) is bool for value in results.values())
+                and not checks.results.keys() & results.keys(), "Invalid MCP check results")
+        checks.results.update(results)
+        require(probe.returncode == int(not all(results.values())), "MCP probe exit did not match its check results")
+
+
+def verify(checks, scratch):
+    emit = checks.emit
+    with checks.check("Configure disposable runtime"):
+        port = configure_runtime(scratch)
+    if not checks.results["Configure disposable runtime"]:
+        return
+
+    live_before = None
+    live_command = ["ss", "-H", "-ltn", "sport = :8080"]
+    with checks.check("Port 8080 baseline"):
+        live_before = run(emit, live_command, cwd=REPO).stdout
+
+    try:
+        requirements = scratch / "mcp-requirements.txt"
+        with checks.check("MCP dependencies"):
+            project = tomllib.loads((MCP / "pyproject.toml").read_text())["project"]
+            requirements.write_text("\n".join(project["dependencies"]) + "\n")
+
+        drive_bridge(checks, scratch, port, requirements)
+        drive_watchdog(checks, scratch)
+        with checks.check("Go test suite"):
+            run(emit, ["go", "test", "./..."], cwd=BRIDGE)
+        if checks.results["MCP dependencies"]:
+            with checks.check("Python test suites"):
+                run(emit, [
+                    "uv", "run", "--no-project", "--with", "pytest", "--with", "jsonschema",
+                    "--with", "mcp<2", "--with-requirements", str(requirements),
+                    "pytest", "-q", "-p", "no:cacheprovider", "tests", str(MCP / "tests"),
+                ], cwd=REPO)
     finally:
-        try:
-            require(not run(emit, ["ss", "-H", "-ltn", f"sport = :{port}"], cwd=REPO),
-                    "A listener remains on the disposable port")
-        finally:
-            run(emit, ["ss", "-ltn", "sport = :8080"], cwd=REPO)
+        with checks.check("Disposable port released"):
+            listener = run(emit, ["ss", "-H", "-ltn", f"sport = :{port}"], cwd=REPO).stdout
+            require(not listener, "A listener remains on the disposable port")
+        with checks.check("Port 8080 listeners unchanged"):
+            live_after = run(emit, live_command, cwd=REPO).stdout
+            require(live_before is not None, "Port 8080 baseline failed")
+            before = sorted(line.split()[3:] for line in live_before.splitlines())
+            after = sorted(line.split()[3:] for line in live_after.splitlines())
+            require(before == after, "Port 8080 listeners changed during verification")
 
 
 def main():
     token = secrets.token_hex(32)
     os.environ["WHATSAPP_BRIDGE_TOKEN"] = token
-    with tempfile.NamedTemporaryFile(
-        mode="w", prefix="wa-pstack-codex-evidence-", suffix=".txt", dir="/tmp", delete=False
-    ) as evidence:
+    try:
+        evidence = tempfile.NamedTemporaryFile(
+            mode="w", prefix="wa-verify-evidence-", suffix=".txt", dir="/tmp", delete=False
+        )
+    except OSError as error:
+        checks = Checks(print)
+        checks.fail("Open evidence transcript", error)
+        return checks.summarize()
+
+    with evidence:
         def emit(message):
             message = message.replace(token, "[redacted]")
             print(message, flush=True)
             print(message, file=evidence, flush=True)
 
+        checks = Checks(emit)
         emit(f"Evidence file {evidence.name}")
-        scratch = Path(run(emit, ["mktemp", "-d", "/tmp/wa-pstack-codex-run-XXXXXXXX"],
-                           cwd=REPO).strip())
+        scratch = None
         try:
-            verify(emit, scratch)
+            with checks.check("Create disposable runtime"):
+                scratch = Path(run(emit, ["mktemp", "-d", f"/tmp/{RUNTIME_PREFIX}XXXXXXXX"],
+                                   cwd=REPO).stdout.strip())
+            if scratch is not None:
+                verify(checks, scratch)
+        except (Exception, KeyboardInterrupt) as error:
+            checks.fail("Verification runner", error)
         finally:
-            shutil.rmtree(scratch)
-            require(not scratch.exists(), "Disposable runtime remains")
-            emit(f"Removed disposable runtime {scratch}")
-        emit("Offline verification completed. Report each feature failure shown above.")
+            if scratch is not None:
+                with checks.check("Remove disposable runtime"):
+                    shutil.rmtree(scratch)
+                    require(not scratch.exists(), "Disposable runtime remains")
+                    emit(f"Removed disposable runtime {scratch}")
+        return checks.summarize()
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--mcp-probe"]:
-        asyncio.run(drive_mcp())
+        sys.exit(mcp_probe())
     elif not sys.argv[1:]:
         def interrupt(_signum, _frame):
             raise KeyboardInterrupt
 
         signal.signal(signal.SIGTERM, interrupt)
-        main()
+        sys.exit(main())
     else:
         sys.exit("Usage: verify.py")

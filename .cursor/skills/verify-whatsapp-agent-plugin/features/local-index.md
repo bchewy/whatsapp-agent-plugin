@@ -20,11 +20,11 @@ An MCP client can discover WhatsApp tools and query locally indexed chats, messa
 
 Use the disposable store initialized by the bridge and the [launch command](../SKILL.md#launch). The verifier creates the synthetic rows after exercising the empty index.
 
-- **Discover and read the empty index.** Run `./.cursor/skills/verify-whatsapp-agent-plugin/verify.py`. The named server `whatsapp` returns its tools. Each empty index call should produce an empty result or an explicit empty message.
+- **Discover and read the empty index.** Run `./.cursor/skills/verify-whatsapp-agent-plugin/verify.py`. The named server `whatsapp` returns its tools and `list_chats` returns an empty list. `list_messages` and `list_events` return tool errors because FastMCP receives strings for the empty results.
 - **Find the chat.** Check `list_chats` with `query="Verification chat"`. A successful result contains `verification@g.us`.
 - **Find the message and event.** Check `list_messages` for `Verification caption` and `list_events` for `Verification event` in the fixture chat. Successful results identify `fixture-media` as a document and `fixture-event` as an event.
 
 ## Gotchas
 
-- On the base revision, MCP 1.30.0 reports an output schema error for a seeded chat result because it receives a `Chat` object where it expects a dictionary. Message and event results fail because FastMCP expects lists and receives formatted strings. Record each failed call. The verifier continues after these recognized errors.
+- On the base revision, MCP 1.30.0 rejects the seeded chat result because it receives a `Chat` object where it expects a dictionary. It rejects the seeded message and event results because it receives formatted strings where it expects lists. All five output validation failures count in the summary and cause exit 1. See the [known findings](../SKILL.md#known-findings) for the check names.
 - The synthetic rows exercise local query and formatting paths. Verifying which WhatsApp payloads become indexed rows requires separate ingest coverage.
