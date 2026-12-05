@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -553,6 +554,128 @@ func TestBackfillErrorsWhenNoAnchorIsAccepted(t *testing.T) {
 	}
 	if !strings.Contains(message, "last_message_time") || !strings.Contains(message, "empty anchor") {
 		t.Fatalf("error %q", message)
+	}
+}
+
+func TestHistoryPollUsesEnvelopeParticipant(t *testing.T) {
+	store := openTestStore(t)
+	participant := "user-alice@s.whatsapp.net"
+	keyParticipant := "user-bob@s.whatsapp.net"
+	ts := uint64(1_700_000_300)
+	handleHistorySync(nil, store, &events.HistorySync{
+		Data: &waProto.HistorySync{
+			Conversations: []*waProto.Conversation{{
+				ID: proto.String(fakeGroup),
+				Messages: []*waProto.HistorySyncMsg{{
+					Message: &waProto.WebMessageInfo{
+						Key: &waProto.MessageKey{
+							RemoteJID:   proto.String(fakeGroup),
+							FromMe:      proto.Bool(false),
+							ID:          proto.String("POLL-P"),
+							Participant: proto.String(keyParticipant),
+						},
+						Participant:      proto.String(participant),
+						MessageTimestamp: proto.Uint64(ts),
+						Message:          &waProto.Message{PollCreationMessage: samplePoll()},
+					},
+				}},
+			}},
+		},
+	}, waLog.Noop)
+
+	var sender string
+	if err := store.db.QueryRow(`SELECT sender FROM messages WHERE id = ? AND chat_jid = ?`, "POLL-P", fakeGroup).Scan(&sender); err != nil {
+		t.Fatalf("read sender: %v", err)
+	}
+	if sender != participant {
+		t.Fatalf("sender %q, envelope participant %q", sender, participant)
+	}
+}
+
+func TestHistoryMessageSenderPrecedence(t *testing.T) {
+	envelope := "user-alice@s.whatsapp.net"
+	key := "user-bob@s.whatsapp.net"
+	info := &waProto.WebMessageInfo{
+		Participant: proto.String(envelope),
+		Key: &waProto.MessageKey{
+			FromMe:      proto.Bool(false),
+			Participant: proto.String(key),
+		},
+	}
+	sender, fromMe := historyMessageSender(nil, info, "group-a")
+	if fromMe || sender != envelope {
+		t.Fatalf("envelope sender %q fromMe %t", sender, fromMe)
+	}
+	info.Participant = nil
+	sender, fromMe = historyMessageSender(nil, info, "group-a")
+	if fromMe || sender != key {
+		t.Fatalf("key sender %q fromMe %t", sender, fromMe)
+	}
+	info.Key.Participant = nil
+	sender, _ = historyMessageSender(nil, info, "group-a")
+	if sender != "group-a" {
+		t.Fatalf("fallback sender %q", sender)
+	}
+	info.Key.FromMe = proto.Bool(true)
+	sender, fromMe = historyMessageSender(nil, info, "group-a")
+	if !fromMe || sender != "me" {
+		t.Fatalf("from-me sender %q fromMe %t", sender, fromMe)
+	}
+}
+
+func TestSameFilenameDownloadsStaySeparate(t *testing.T) {
+	store := openTestStore(t)
+	when := time.Unix(1_700_000_100, 0).UTC()
+	if err := store.StoreChat(fakeDM, "Chat A", when); err != nil {
+		t.Fatalf("store chat: %v", err)
+	}
+	filename := "image_20260102_150405.jpg"
+	ids := []string{"MSG-A", "MSG-B"}
+	for _, id := range ids {
+		if err := store.StoreMessage(id, fakeDM, fakeUser, "", when, false, "image", filename, "https://example.invalid/"+id, []byte{1}, []byte{2}, []byte{3}, 4, ""); err != nil {
+			t.Fatalf("store %s: %v", id, err)
+		}
+		dir, name, full := localMediaPath(fakeDM, id, filename, "image")
+		if name != filename {
+			t.Fatalf("display name %q", name)
+		}
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(full, []byte(id), 0600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+	pathA, pathB := "", ""
+	for _, id := range ids {
+		_, _, _, path, err := downloadMedia(nil, store, id, fakeDM)
+		if err != nil {
+			t.Fatalf("download %s: %v", id, err)
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", id, err)
+		}
+		if string(body) != id {
+			t.Fatalf("message %s returned %q from %s", id, body, path)
+		}
+		if id == "MSG-A" {
+			pathA = path
+		} else {
+			pathB = path
+		}
+	}
+	if pathA == pathB {
+		t.Fatalf("same-name attachments resolved to one file: %s", pathA)
+	}
+
+	_, _, escaped := localMediaPath(fakeDM, "../MSG-A", filename, "image")
+	rel, err := filepath.Rel(storeDir(), escaped)
+	if err != nil {
+		t.Fatalf("rel: %v", err)
+	}
+	if strings.HasPrefix(rel, "..") {
+		t.Fatalf("message id escaped the store dir: %s", escaped)
 	}
 }
 

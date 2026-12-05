@@ -1222,11 +1222,6 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 	var fileLength uint64
 	var err error
 
-	// First, check if we already have this file
-	safeChatDir := strings.NewReplacer(":", "_", "/", "_", "\\", "_").Replace(chatJID)
-	chatDir := filepath.Join(storeDir(), safeChatDir)
-	localPath := ""
-
 	// Get media info from the database
 	mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, err = messageStore.GetMediaInfo(messageID, chatJID)
 
@@ -1247,14 +1242,11 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 		return false, "", "", "", fmt.Errorf("not a media message")
 	}
 
-	// Create directory for the chat if it doesn't exist
+	// One directory per message id, so identical display names do not share a file.
+	chatDir, filename, localPath := localMediaPath(chatJID, messageID, filename, mediaType)
 	if err := os.MkdirAll(chatDir, 0700); err != nil {
 		return false, "", "", "", fmt.Errorf("failed to create chat directory: %v", err)
 	}
-
-	// Generate a local path for the file
-	filename = sanitizeMediaFilename(filename, mediaType)
-	localPath = filepath.Join(chatDir, filename)
 
 	// Get absolute path
 	absPath, err := filepath.Abs(localPath)
@@ -2149,27 +2141,7 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 					continue
 				}
 
-				// Determine sender
-				var sender string
-				isFromMe := false
-				if msg.Message.Key != nil {
-					if msg.Message.Key.FromMe != nil {
-						isFromMe = *msg.Message.Key.FromMe
-					}
-					if !isFromMe && msg.Message.Key.Participant != nil && *msg.Message.Key.Participant != "" {
-						sender = *msg.Message.Key.Participant
-					} else if isFromMe {
-						if client != nil && client.Store != nil && client.Store.ID != nil {
-							sender = client.Store.ID.User
-						} else {
-							sender = "me"
-						}
-					} else {
-						sender = jid.User
-					}
-				} else {
-					sender = jid.User
-				}
+				sender, isFromMe := historyMessageSender(client, msg.Message, jid.User)
 
 				// Get message timestamp
 				timestamp := time.Time{}

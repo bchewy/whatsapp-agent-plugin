@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -324,6 +327,70 @@ func messageTypeLabel(msg *waProto.Message) string {
 	}
 	sort.Strings(fields)
 	return fields[0]
+}
+
+// localMediaPath puts each message's file in its own directory. Image, video,
+// and audio names are only the type plus the current second, so two attachments
+// stored in one sync used to share a chat-level cache entry and downloadMedia
+// returned the first file for both message IDs.
+func localMediaPath(chatJID, messageID, filename, mediaType string) (dir, name, full string) {
+	safeChat := strings.NewReplacer(":", "_", "/", "_", "\\", "_").Replace(strings.TrimSpace(chatJID))
+	if safeChat == "" || safeChat == "." || safeChat == ".." {
+		safeChat = "chat"
+	}
+	sum := sha256.Sum256([]byte(messageID))
+	idToken := filesystemSafeToken(messageID)
+	if idToken == "" {
+		idToken = "msg"
+	}
+	dir = filepath.Join(storeDir(), safeChat, idToken+"_"+hex.EncodeToString(sum[:4]))
+	name = sanitizeMediaFilename(filename, mediaType)
+	full = filepath.Join(dir, name)
+	return dir, name, full
+}
+
+func filesystemSafeToken(value string) string {
+	value = strings.TrimSpace(value)
+	var b strings.Builder
+	for _, r := range value {
+		switch {
+		case r == '/' || r == '\\' || r == ':' || r < 32 || r == 127:
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := strings.Trim(b.String(), ". ")
+	if len(out) > 80 {
+		out = out[:80]
+	}
+	return out
+}
+
+// historyMessageSender matches whatsmeow ParseWebMessage: the history envelope
+// participant wins over the message key participant for incoming group rows.
+func historyMessageSender(client *whatsmeow.Client, info *waProto.WebMessageInfo, chatUser string) (string, bool) {
+	isFromMe := false
+	if info != nil && info.Key != nil && info.Key.FromMe != nil {
+		isFromMe = *info.Key.FromMe
+	}
+	if isFromMe {
+		if client != nil && client.Store != nil && client.Store.ID != nil {
+			return client.Store.ID.User, true
+		}
+		return "me", true
+	}
+	if info != nil {
+		if participant := strings.TrimSpace(info.GetParticipant()); participant != "" {
+			return participant, false
+		}
+		if info.Key != nil {
+			if participant := strings.TrimSpace(info.Key.GetParticipant()); participant != "" {
+				return participant, false
+			}
+		}
+	}
+	return chatUser, false
 }
 
 func hasPlainTextOrMedia(msg *waProto.Message) bool {
