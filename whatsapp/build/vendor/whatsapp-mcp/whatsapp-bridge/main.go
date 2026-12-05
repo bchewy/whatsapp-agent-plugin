@@ -194,6 +194,10 @@ func NewMessageStore() (*MessageStore, error) {
 		db.Close()
 		return nil, fmt.Errorf("failed to create tables: %v", err)
 	}
+	if err := migrateMessageStore(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to migrate message store: %v", err)
+	}
 
 	return &MessageStore{db: db}, nil
 }
@@ -214,7 +218,7 @@ func (store *MessageStore) StoreChat(jid, name string, lastMessageTime time.Time
 
 // Store a message in the database
 func (store *MessageStore) StoreMessage(id, chatJID, sender, content string, timestamp time.Time, isFromMe bool,
-	mediaType, filename, url string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64) error {
+	mediaType, filename, url string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64, refMessageID string) error {
 	// Only store if there's actual content or media
 	if content == "" && mediaType == "" {
 		return nil
@@ -222,9 +226,9 @@ func (store *MessageStore) StoreMessage(id, chatJID, sender, content string, tim
 
 	_, err := store.db.Exec(
 		`INSERT OR REPLACE INTO messages 
-		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length) 
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, chatJID, sender, content, timestamp, isFromMe, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength,
+		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length, ref_message_id) 
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, chatJID, sender, content, timestamp, isFromMe, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, refMessageID,
 	)
 	return err
 }
@@ -328,7 +332,6 @@ func extractTextContent(msg *waProto.Message) string {
 		return extendedText.GetText()
 	}
 
-	// For now, we're ignoring non-text messages
 	return ""
 }
 
@@ -1043,27 +1046,33 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 		logger.Warnf("Failed to store chat: %v", err)
 	}
 
-	// Extract text content
-	content := extractTextContent(msg.Message)
+	ing := ingestibleFromProto(msg.Message)
+	// Plain text and downloadable media are logged below. Everything else used
+	// to return here with no trace; log the proto shape (field names and
+	// protocol type), not the body and not a phone number.
+	if !hasPlainTextOrMedia(msg.Message) {
+		logger.Infof("Live message metadata: id=%s has_content=%t, media_type=%s, has_event=%t, shape=%s",
+			msg.Info.ID, ing.Content != "", ing.MediaType, ing.Event != nil, describeMessageShape(msg.Message))
+	}
 
-	// Extract media info
-	mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := extractMediaInfo(msg.Message)
-
-	if event, ok := extractEventInfo(msg.Message); ok {
+	if ing.Event != nil {
 		err = messageStore.StoreEvent(
 			msg.Info.ID,
 			chatJID,
 			sender,
 			msg.Info.Timestamp,
 			msg.Info.IsFromMe,
-			event,
+			*ing.Event,
 		)
 		if err != nil {
 			logger.Warnf("Failed to store event: %v", err)
 		}
 	}
 
-	// Skip if there's no content and no media
+	content := ing.Content
+	mediaType := ing.MediaType
+	filename := ing.Filename
+
 	if content == "" && mediaType == "" {
 		return
 	}
@@ -1077,12 +1086,13 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 		msg.Info.Timestamp,
 		msg.Info.IsFromMe,
 		mediaType,
-		filename,
-		url,
-		mediaKey,
-		fileSHA256,
-		fileEncSHA256,
-		fileLength,
+		ing.Filename,
+		ing.URL,
+		ing.MediaKey,
+		ing.FileSHA256,
+		ing.FileEncSHA256,
+		ing.FileLength,
+		ing.RefMessageID,
 	)
 
 	if err != nil {
@@ -1320,52 +1330,7 @@ func backfillEvents(client *whatsmeow.Client, messageStore *MessageStore, chatJI
 	if client == nil {
 		return false, "Client is not initialized", 0
 	}
-	if !client.IsConnected() {
-		return false, "Client is not connected to WhatsApp", 0
-	}
-	if client.Store == nil || client.Store.ID == nil {
-		return false, "Client is not logged in", 0
-	}
-	if count <= 0 {
-		count = 50
-	}
-	if count > 200 {
-		count = 200
-	}
-
-	chat, err := types.ParseJID(strings.TrimSpace(chatJID))
-	if err != nil {
-		return false, fmt.Sprintf("Error parsing chat JID: %v", err), 0
-	}
-
-	anchor, err := messageStore.GetOldestMessageAnchor(chat.String())
-	if err != nil {
-		return false, fmt.Sprintf("Failed to find history anchor: %v", err), 0
-	}
-	if anchor == nil {
-		return false, "No cached messages found for chat; open or sync the chat first so a history anchor exists", 0
-	}
-
-	info := &types.MessageInfo{
-		MessageSource: types.MessageSource{
-			Chat:     chat,
-			IsFromMe: anchor.IsFromMe,
-			IsGroup:  chat.Server == types.GroupServer,
-		},
-		ID:        anchor.ID,
-		Timestamp: anchor.Timestamp,
-	}
-
-	historyMsg := client.BuildHistorySyncRequest(info, count)
-	if historyMsg == nil {
-		return false, "Failed to build history sync request", 0
-	}
-
-	if _, err := client.SendPeerMessage(context.Background(), historyMsg); err != nil {
-		return false, fmt.Sprintf("Failed to request on-demand history sync: %v", err), 0
-	}
-
-	return true, "Requested on-demand history sync. New event cards will be stored if WhatsApp returns them in history sync.", count
+	return requestOnDemandHistory(whatsmeowSyncClient{Client: client}, messageStore, chatJID, count, time.Now())
 }
 
 // Extract direct path from a WhatsApp media URL
@@ -1456,6 +1421,7 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, healt
 				sent.FileSHA256,
 				sent.FileEncSHA256,
 				sent.FileLength,
+				"",
 			)
 			if err != nil && strings.Contains(err.Error(), "FOREIGN KEY") {
 				_ = messageStore.StoreChat(sent.ChatJID, sent.ChatJID, sent.Timestamp)
@@ -1473,6 +1439,7 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, healt
 					sent.FileSHA256,
 					sent.FileEncSHA256,
 					sent.FileLength,
+					"",
 				)
 			}
 			if err != nil {
@@ -2048,14 +2015,14 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 		}
 
 		// If we didn't get a name, try group info
-		if name == "" {
+		if name == "" && client != nil {
 			groupInfo, err := client.GetGroupInfo(context.Background(), jid)
-			if err == nil && groupInfo.Name != "" {
+			if err == nil && groupInfo != nil && groupInfo.Name != "" {
 				name = groupInfo.Name
-			} else {
-				// Fallback name for groups
-				name = fmt.Sprintf("Group %s", jid.User)
 			}
+		}
+		if name == "" {
+			name = fmt.Sprintf("Group %s", jid.User)
 		}
 
 		if debugContentLoggingEnabled() {
@@ -2072,14 +2039,15 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 		}
 
 		// Just use contact info (full name)
-		contact, err := client.Store.Contacts.GetContact(context.Background(), jid)
-		if err == nil && contact.FullName != "" {
-			name = contact.FullName
-		} else if sender != "" {
-			// Fallback to sender
+		if client != nil && client.Store != nil && client.Store.Contacts != nil {
+			contact, err := client.Store.Contacts.GetContact(context.Background(), jid)
+			if err == nil && contact.FullName != "" {
+				name = contact.FullName
+			}
+		}
+		if name == "" && sender != "" {
 			name = sender
-		} else {
-			// Last fallback to JID
+		} else if name == "" {
 			name = jid.User
 		}
 
@@ -2146,26 +2114,25 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 					continue
 				}
 
-				// Extract text content
-				var content string
+				var ing ingestible
 				if msg.Message.Message != nil {
-					if conv := msg.Message.Message.GetConversation(); conv != "" {
-						content = conv
-					} else if ext := msg.Message.Message.GetExtendedTextMessage(); ext != nil {
-						content = ext.GetText()
+					ing = ingestibleFromProto(msg.Message.Message)
+				}
+				// Group system rows often have no message body. An empty shell
+				// classifies as unsupported; the stub type is the actual payload.
+				// Stub parameters are omitted because they carry participant JIDs.
+				if ing.MediaType == "" || ing.MediaType == "unsupported" {
+					if stub, ok := historyStubPlaceholder(msg.Message); ok {
+						ing.Content = stub
+						ing.MediaType = "stub"
+						ing.RefMessageID = ""
 					}
 				}
 
-				// Extract media info
-				var mediaType, filename, url string
-				var mediaKey, fileSHA256, fileEncSHA256 []byte
-				var fileLength uint64
-
-				if msg.Message.Message != nil {
-					mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength = extractMediaInfo(msg.Message.Message)
-				}
-
-				event, hasEvent := extractEventInfo(msg.Message.Message)
+				content := ing.Content
+				mediaType := ing.MediaType
+				filename := ing.Filename
+				hasEvent := ing.Event != nil
 
 				messageShape := describeMessageShape(msg.Message.Message)
 				msgID := ""
@@ -2178,7 +2145,6 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 					logger.Infof("History message metadata: id=%s has_content=%t, media_type=%s, has_event=%t, shape=%s", msgID, content != "", mediaType, hasEvent, messageShape)
 				}
 
-				// Skip messages with no content, media, or event card.
 				if content == "" && mediaType == "" && !hasEvent {
 					continue
 				}
@@ -2193,7 +2159,7 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 					if !isFromMe && msg.Message.Key.Participant != nil && *msg.Message.Key.Participant != "" {
 						sender = *msg.Message.Key.Participant
 					} else if isFromMe {
-						if client.Store != nil && client.Store.ID != nil {
+						if client != nil && client.Store != nil && client.Store.ID != nil {
 							sender = client.Store.ID.User
 						} else {
 							sender = "me"
@@ -2214,7 +2180,7 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 				}
 
 				if hasEvent {
-					err = messageStore.StoreEvent(msgID, chatJID, sender, timestamp, isFromMe, event)
+					err = messageStore.StoreEvent(msgID, chatJID, sender, timestamp, isFromMe, *ing.Event)
 					if err != nil {
 						logger.Warnf("Failed to store history event: %v", err)
 					} else {
@@ -2232,11 +2198,12 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 						isFromMe,
 						mediaType,
 						filename,
-						url,
-						mediaKey,
-						fileSHA256,
-						fileEncSHA256,
-						fileLength,
+						ing.URL,
+						ing.MediaKey,
+						ing.FileSHA256,
+						ing.FileEncSHA256,
+						ing.FileLength,
+						ing.RefMessageID,
 					)
 					if err != nil {
 						logger.Warnf("Failed to store history message: %v", err)
