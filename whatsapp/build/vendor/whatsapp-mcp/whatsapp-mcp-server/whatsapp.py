@@ -55,19 +55,51 @@ def _bridge_ready() -> Tuple[bool, str]:
     except json.JSONDecodeError:
         return False, f"WhatsApp bridge health check returned invalid JSON: {response.text}"
 
+def _never_paired(messages_conn: sqlite3.Connection) -> bool:
+    """True when the bridge created its databases but no phone was ever linked.
+
+    An index with chats stays readable after a logout, so only an empty one counts.
+    """
+    if messages_conn.execute("SELECT 1 FROM chats LIMIT 1").fetchone():
+        return False
+    device_db = os.path.join(os.path.dirname(MESSAGES_DB_PATH), "whatsapp.db")
+    if not os.path.isfile(device_db):
+        return False
+    try:
+        device_conn = sqlite3.connect(device_db)
+        try:
+            return device_conn.execute("SELECT 1 FROM whatsmeow_device LIMIT 1").fetchone() is None
+        finally:
+            device_conn.close()
+    except sqlite3.Error:
+        # Locked or not migrated yet: pairing state is unknown, so do not claim it.
+        return False
+
 def _connect_messages_db() -> sqlite3.Connection:
     """Open the message index, or say why there is none.
 
     sqlite3.connect() would create a missing file, and the read tools would then
     report "no results" on a machine that was never paired.
     """
+    pairing_help = (
+        "Run scripts/start-bridge.sh from the plugin directory in a visible terminal "
+        "and scan the QR code."
+    )
     if not os.path.isfile(MESSAGES_DB_PATH) or os.path.getsize(MESSAGES_DB_PATH) == 0:
         raise RuntimeError(
             f"No WhatsApp message index at {MESSAGES_DB_PATH}. The bridge has not been "
-            "paired or has not finished its first start. Run scripts/start-bridge.sh from "
-            "the plugin directory in a visible terminal and scan the QR code."
+            f"paired or has not finished its first start. {pairing_help}"
         )
-    return sqlite3.connect(MESSAGES_DB_PATH)
+    conn = sqlite3.connect(MESSAGES_DB_PATH)
+    try:
+        never_paired = _never_paired(conn)
+    except sqlite3.Error:
+        conn.close()
+        raise
+    if never_paired:
+        conn.close()
+        raise RuntimeError(f"WhatsApp is not paired with a phone yet. {pairing_help}")
+    return conn
 
 def _canonical_media_path(media_path: str) -> Tuple[Optional[str], Optional[str]]:
     expanded_path = os.path.expanduser(media_path)

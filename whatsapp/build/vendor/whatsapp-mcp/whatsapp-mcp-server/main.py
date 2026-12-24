@@ -142,7 +142,8 @@ def list_events(
     )
     return events
 
-@mcp.tool(annotations=READ_ONLY, structured_output=False)
+# Reads only, but brings WhatsApp Desktop to the front and scrolls its window.
+@mcp.tool(annotations=ADDITIVE, structured_output=False)
 def list_desktop_events(
     query: Optional[str] = None,
     limit: int = 100,
