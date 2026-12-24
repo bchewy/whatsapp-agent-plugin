@@ -9,7 +9,13 @@
       "tool_timeout_sec": 120,
       "env": {
         "PYTHONUNBUFFERED": "1"
-      }
+      },
+      "env_vars": [
+        "WHATSAPP_BRIDGE_AUTO_START",
+        "WHATSAPP_BRIDGE_BIN",
+        "WHATSAPP_BRIDGE_PORT",
+        "WHATSAPP_MCP_STORE_DIR"
+      ]
     }
   }
 }
