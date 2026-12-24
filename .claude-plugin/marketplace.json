@@ -1,0 +1,15 @@
+{
+  "name": "bchewy-whatsapp",
+  "description": "Personal WhatsApp account tools over MCP: search contacts/chats/messages, download media, and send messages through a local linked-device bridge (wrapper around lharries/whatsapp-mcp).",
+  "owner": {
+    "name": "Brian Chew"
+  },
+  "plugins": [
+    {
+      "name": "whatsapp",
+      "source": "./whatsapp",
+      "description": "Personal WhatsApp account tools over MCP: search contacts/chats/messages, download media, and send messages through a local linked-device bridge (wrapper around lharries/whatsapp-mcp).",
+      "category": "productivity"
+    }
+  ]
+}

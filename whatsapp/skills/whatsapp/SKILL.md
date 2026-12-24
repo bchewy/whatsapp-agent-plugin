@@ -1,6 +1,6 @@
 ---
 name: whatsapp
-description: Use when the user wants Codex to search WhatsApp chats, read WhatsApp messages, inspect contacts, download WhatsApp media, send WhatsApp messages/media, create WhatsApp groups, or add participants to WhatsApp groups through this plugin.
+description: Use when the user wants to search WhatsApp chats, read WhatsApp messages, inspect contacts, download WhatsApp media, send WhatsApp messages/media, create WhatsApp groups, or add participants to WhatsApp groups through this plugin.
 ---
 
 # WhatsApp MCP Workflow
@@ -39,11 +39,11 @@ The MCP server depends on the bridge listening at `http://127.0.0.1:8080/api`.
 
 5. Keep one bridge process running while using WhatsApp MCP tools.
 
-If this plugin is installed from a local marketplace, Codex may run the cached
-installed copy under `~/.codex/plugins/cache/...`. Prefer helper scripts from
-the same installed plugin copy so the Go bridge version matches the Python MCP
-server version. Runtime auth, message indexes, and media live in the shared
-external store under `${XDG_DATA_HOME:-$HOME/.local/share}/codex-whatsapp-plugin/store/`.
+Script paths here are relative to the plugin directory, two levels above this
+skill's own directory. Clients run an installed copy of the plugin, not the repo
+checkout. Prefer helper scripts from the same installed copy so the Go bridge
+version matches the Python MCP server version. Runtime auth, message indexes,
+and media live in the shared external store under `${XDG_DATA_HOME:-$HOME/.local/share}/codex-whatsapp-plugin/store/`.
 
 ## Tool Use
 

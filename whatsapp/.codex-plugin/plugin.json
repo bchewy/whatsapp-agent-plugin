@@ -1,6 +1,6 @@
 {
   "name": "whatsapp",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "description": "Use WhatsApp from Codex through an unofficial lharries/whatsapp-mcp bridge wrapper.",
   "author": {
     "name": "Brian Chew"
@@ -10,7 +10,7 @@
   "license": "MIT",
   "keywords": ["whatsapp", "mcp", "messaging"],
   "skills": "./skills/",
-  "mcpServers": "./.mcp.json",
+  "mcpServers": "./codex.mcp.json",
   "interface": {
     "displayName": "WhatsApp",
     "shortDescription": "Third-party bridge for a personal WhatsApp account",

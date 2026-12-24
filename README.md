@@ -2,20 +2,20 @@
 
 # WhatsApp Agent Plugin
 
-> Platform note: this plugin currently targets macOS only. The bridge runs as
-> a macOS LaunchAgent, first-time pairing needs a QR scan from a terminal, and
-> the helper scripts assume macOS tooling. Linux and Windows bridge support
-> are intentionally out of scope for now. See
+> Platform note: macOS is the supported platform. The bridge also builds and
+> starts on Linux, but nothing here tests pairing there, and there is no Linux
+> background service. See
 > [Runtime requirements and platform honesty](#runtime-requirements-and-platform-honesty).
 
 Use your personal WhatsApp account from your coding agent, through an
 unofficial third-party wrapper around
 [`lharries/whatsapp-mcp`](https://github.com/lharries/whatsapp-mcp). The same
-`whatsapp/` bundle works in three kinds of clients:
+`whatsapp/` bundle works in these clients:
 
-- **Codex** — installed as a plugin from a local marketplace
+- **Codex** — installed as a plugin from a marketplace
+- **Claude Code** and **Grok Build** — installed as a plugin from this repository
 - **Grok Bot / Cursor (custom MCP)** — registered as a plain local stdio MCP
-  server on a Mac that runs the bridge
+  server on the machine that runs the bridge
 - **Any Agent Plugins 1.0.0 client** — loaded from the portable `plugin.json`
   + `mcp.json`
 
@@ -74,17 +74,16 @@ Every client path below depends on the same two processes:
    via `scripts/run-mcp.sh` and that talks to the bridge over localhost.
 
 That means the MCP server is only useful on a machine that can also run the
-paired bridge — today, a Mac. A Linux host (for example Grok Bot's default
-cloud computer) cannot QR-pair WhatsApp or run the LaunchAgent-based bridge
-service as-is. Until Linux bridge support exists, the honest support matrix
-is:
+paired bridge. The support matrix is:
 
-- **Works today**: any client whose MCP stdio subprocess runs on a Mac that
-  has already paired the bridge (Codex on that Mac, Cursor on that Mac, a
-  Grok Bot / agent runtime executing on that Mac).
-- **Packaging-ready, runtime out of scope**: Agent Plugins / Cursor installs
-  on cloud Linux machines. The portable manifests load fine, but the server
-  will not reach a bridge because there is no Linux bridge/pairing story yet.
+- **Supported**: any client whose MCP stdio subprocess runs on a Mac that has
+  already paired the bridge.
+- **Experimental**: Linux, including cloud machines such as Grok Bot's. The
+  bridge builds there, starts on its own with the MCP server, and tries to reach
+  WhatsApp. It needs Go, a C compiler, and network access to
+  `web.whatsapp.com`. Someone has to run `start-bridge.sh` in a terminal on that
+  machine and scan the QR code. `bridge-service.sh` is macOS only; use
+  `watchdog.sh` from cron to keep the bridge running.
 
 ## macOS Quick Start
 
@@ -275,26 +274,50 @@ upgrades do not wipe your linked-device session.
 
 ---
 
+## Using with Claude Code
+
+Pair the bridge first (steps 1–3 of the quick start), then:
+
+```bash
+claude plugin marketplace add bchewy/whatsapp-agent-plugin
+claude plugin install whatsapp@bchewy-whatsapp
+```
+
+Start a new session afterwards. `/mcp` should list the plugin's server as
+connected. To try a checkout without installing it, run
+`claude --plugin-dir ./whatsapp` from the repository root.
+
+## Using with Grok Build (the `grok` CLI)
+
+Pair the bridge first, then:
+
+```bash
+grok plugin marketplace add bchewy/whatsapp-agent-plugin
+grok plugin install whatsapp --trust
+grok mcp doctor
+```
+
+`--trust` is needed because the plugin starts a local MCP server. `grok mcp
+doctor` should report a successful handshake.
+
+---
+
 ## Using with Grok Bot / Cursor (custom MCP, stdio)
 
 The bundled server is a normal local stdio MCP server, so any client that
 supports custom MCP servers (Grok Bot, Cursor, Claude Desktop, etc.) can use
 it directly — no Codex plugin machinery required.
 
-**Read this first:** unlike the Telegram sibling plugin, this server cannot
-run usefully on a generic Linux box. The MCP server only proxies a local
-WhatsApp bridge, and the bridge (QR pairing, LaunchAgent service) is
-macOS-only today. Two setups are supported:
+**Read this first:** the MCP server only talks to a WhatsApp bridge on the same
+machine, so the client, the server and the paired bridge must run together.
 
-1. **Client and server on the same Mac** (Cursor on your Mac, a Grok Bot /
-   agent runtime executing on your Mac): works today, instructions below.
-2. **Cloud Linux client machines** (for example Grok Bot's default computer):
-   the packaging is ready — the portable manifests install fine — but the
-   full runtime is out of scope until Linux bridge support exists. The Linux
-   box cannot QR-pair WhatsApp or run the macOS bridge service, so MCP tool
-   calls will fail to reach a bridge. Do not expect this path to work yet.
+- **Cursor on your Mac** works with the instructions below.
+- **Grok Bot** is xAI's hosted bot, not the `grok` CLI above. It runs MCP servers
+  on its own Linux cloud computer and cannot reach a bridge on your Mac, so the
+  bridge would have to be paired there. That is the experimental Linux path
+  described above.
 
-### 1. Clone the repo and pair the bridge (on the Mac)
+### 1. Clone the repo and pair the bridge
 
 ```bash
 git clone https://github.com/bchewy/whatsapp-agent-plugin.git
@@ -372,16 +395,17 @@ into new sessions.
   first run. If your client enforces a short startup timeout, run
   `bash whatsapp/scripts/check-health.sh` once beforehand — Codex's own config
   allows 60s for this reason.
-- **Running the client on Linux**: not supported yet; see the platform
-  honesty note above.
+- **Read tools report "No WhatsApp message index"**: the bridge has never been
+  paired on this machine, or its first start is still compiling. Run
+  `bash whatsapp/scripts/start-bridge.sh` in a visible terminal.
 
 ---
 
 ## Using with Agent Plugins clients
 
-The installable package is the `whatsapp/` directory. It ships two manifest
-sets side by side, so the same directory loads in Codex and in any client that
-implements the portable [Agent Plugins 1.0.0](https://agent-plugins.org/specification)
+The installable package is the `whatsapp/` directory. It ships its
+manifests side by side, so the same directory loads in Codex, Claude Code, Grok
+Build and any client that implements the portable [Agent Plugins 1.0.0](https://agent-plugins.org/specification)
 format:
 
 | File | Consumer | Purpose |
@@ -390,10 +414,18 @@ format:
 | `mcp.json` | Agent Plugins clients | Portable MCP config (`stdio` server launched via `bash`, `${PLUGIN_ROOT}`/`${PLUGIN_DATA}` placeholders) |
 | `skills/<name>/SKILL.md` | Both | Agent Skills, discovered as immediate children of `skills/` by both formats |
 | `.codex-plugin/plugin.json` | Codex | Codex-native manifest, including marketplace `interface` metadata (display name, logo, screenshots, prompts) |
-| `.mcp.json` | Codex | Codex-native MCP config, including Codex-only fields (`startup_timeout_sec`, `tool_timeout_sec`) |
+| `codex.mcp.json` | Codex | Codex-native MCP config, including Codex-only fields (`startup_timeout_sec`, `tool_timeout_sec`) |
+| `.claude-plugin/plugin.json` | Claude Code | Same metadata as `plugin.json` |
+| `.mcp.json` | Claude Code, Grok Build | MCP config with `${CLAUDE_PLUGIN_ROOT}`/`${CLAUDE_PLUGIN_DATA}` placeholders, which both clients expand |
+| `../.claude-plugin/marketplace.json` | Claude Code, Grok Build, Codex | Lets each client add this repository as a marketplace |
 
 Notes on the split:
 
+- `.mcp.json` must not contain `./` paths. Claude Code and Grok start plugin
+  servers in your project directory, so relative paths point at the wrong place.
+- Recent Codex versions (checked with 0.180) launch the server from the portable
+  `mcp.json`. `codex.mcp.json`, with its timeouts, serves older versions such as
+  0.140.
 - Codex does not currently document an Agent Plugins `extensions` namespace,
   so its UI/marketplace metadata stays in `.codex-plugin/plugin.json` instead
   of being duplicated under an invented `extensions` key. If Codex publishes a
@@ -408,19 +440,18 @@ Notes on the split:
   `run-mcp.sh` respects an existing `UV_PROJECT_ENVIRONMENT` and only falls
   back to its own cache location when unset (the Codex path).
 - Shared metadata (`name`, `version`, `author`, `homepage`, `repository`,
-  `license`, `keywords`) must stay identical across `plugin.json` and
-  `.codex-plugin/plugin.json`, and the two MCP configs must launch the same
+  `license`, `keywords`) must stay identical across the three `plugin.json`
+  files, and the three MCP configs must launch the same
   server command. The test suite enforces this
   (`tests/whatsapp_plugin/test_plugin_structure.py`), and also validates the
   portable files against the vendored Agent Plugins 1.0.0 schemas.
 - Runtime constraint applies here too: an Agent Plugins client can load this
-  package anywhere, but the MCP server only produces useful results on a Mac
-  with a paired bridge. See the platform honesty section above.
+  package anywhere, but the MCP server only produces useful results on a
+  machine with a paired bridge. See the platform honesty section above.
 
 An Agent Plugins client loads the package by reading root `plugin.json`,
 discovering skills under `skills/`, and starting `whatsapp` from root
-`mcp.json`. Codex keeps using `.codex-plugin/plugin.json` and `.mcp.json`
-exactly as before; nothing about the Codex install flow changed.
+`mcp.json`. The Codex install flow is unchanged.
 
 ---
 
@@ -434,7 +465,9 @@ Local marketplace registration lives outside this repo in
 - `whatsapp/plugin.json`: portable Agent Plugins 1.0.0 manifest.
 - `whatsapp/mcp.json`: portable Agent Plugins 1.0.0 MCP server declaration.
 - `whatsapp/.codex-plugin/plugin.json`: Codex plugin manifest.
-- `whatsapp/.mcp.json`: Codex MCP server entry for WhatsApp.
+- `whatsapp/codex.mcp.json`: Codex MCP server entry for WhatsApp.
+- `whatsapp/.claude-plugin/plugin.json`, `whatsapp/.mcp.json`: Claude Code and
+  Grok Build manifest and MCP server entry.
 - `whatsapp/assets/icon.svg`: WhatsApp logo used in the composer and plugin UI.
 - `whatsapp/skills/whatsapp/SKILL.md`: workflow guidance for the agent.
 - `whatsapp/scripts/`: setup, health, bridge, watchdog, and reset helpers.
@@ -536,7 +569,7 @@ ${XDG_STATE_HOME:-$HOME/.local/state}/codex-whatsapp-plugin/
 If your linked-device session expires and a new QR code is needed, use
 `start-bridge.sh` in a visible terminal or inspect `bridge-service.sh logs`.
 
-### Run the structure tests
+### Run the tests
 
 The repo ships structural conformance tests for the plugin bundle: the
 portable `plugin.json`/`mcp.json` are validated against the vendored
@@ -545,6 +578,16 @@ portable manifests are kept in sync. Run them from the repository root:
 
 ```bash
 uv run --no-project --with pytest --with jsonschema pytest tests
+
+# MCP server
+(cd whatsapp/build/vendor/whatsapp-mcp/whatsapp-mcp-server && uv run --with pytest pytest)
+
+# Go bridge
+(cd whatsapp/build/vendor/whatsapp-mcp/whatsapp-bridge && go test ./...)
+
+# Install the plugin in each client on your PATH (claude, codex, grok) and check
+# that its MCP server connects. Needs no client login and no WhatsApp session.
+python3 tests/clients/smoke.py
 ```
 
 ## Tools

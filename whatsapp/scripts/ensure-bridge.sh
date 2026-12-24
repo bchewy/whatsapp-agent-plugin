@@ -55,6 +55,20 @@ bridge_process_running() {
   bash "$script_dir/bridge-procs.sh" pids >/dev/null 2>&1
 }
 
+# True while an earlier auto-start is still building or launching the bridge.
+# start-bridge.sh execs the bridge binary, so the recorded PID stays the same.
+bridge_starting() {
+  local pid
+  pid="$(cat "$pid_file" 2>/dev/null || true)"
+  case "$pid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  case "$(ps -p "$pid" -o command= 2>/dev/null || true)" in
+    *start-bridge.sh*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 wait_for_bridge() {
   attempts="${1:-30}"
   while [ "$attempts" -gt 0 ]; do
@@ -89,9 +103,22 @@ if bridge_process_running; then
   exit 0
 fi
 
+if bridge_starting; then
+  # The first start compiles the bridge, which can take minutes. A second start
+  # would end with two bridges on one WhatsApp session.
+  printf 'WhatsApp bridge is still starting. See %s\n' "$log_file" >&2
+  exit 0
+fi
+
 umask 077
 mkdir -p -m 700 "$WHATSAPP_MCP_STORE_DIR" "$cache_dir" "$state_dir"
 chmod 700 "$WHATSAPP_MCP_STORE_DIR" "$cache_dir" "$state_dir"
+
+# This script holds the lock for well under a minute, so an older one was left
+# behind by a killed process and would block every later auto-start.
+if [ -n "$(find "$lock_dir" -maxdepth 0 -mmin +5 2>/dev/null)" ]; then
+  rmdir "$lock_dir" 2>/dev/null || true
+fi
 
 if ! mkdir "$lock_dir" 2>/dev/null; then
   # Another MCP server instance is starting the bridge. Wait briefly and then
@@ -101,7 +128,7 @@ if ! mkdir "$lock_dir" 2>/dev/null; then
 fi
 trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
 
-if is_bridge_ready; then
+if is_bridge_ready || bridge_starting; then
   exit 0
 fi
 
@@ -110,7 +137,12 @@ fi
   printf '[%s] Store: %s\n' "$(date -Iseconds)" "$WHATSAPP_MCP_STORE_DIR"
 } >>"$log_file"
 
-WHATSAPP_BRIDGE_SUPPRESS_QR=1 nohup bash "$script_dir/start-bridge.sh" >>"$log_file" 2>&1 </dev/null &
+# Start the bridge in its own session. Clients stop an MCP server by signalling
+# its whole process group, which would otherwise take down the shared bridge or
+# abort its first build. python3 is used because macOS has no setsid command.
+WHATSAPP_BRIDGE_SUPPRESS_QR=1 nohup python3 -c \
+  'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+  bash "$script_dir/start-bridge.sh" >>"$log_file" 2>&1 </dev/null &
 printf '%s\n' "$!" >"$pid_file"
 
 if ! wait_for_bridge 30; then

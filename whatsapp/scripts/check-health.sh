@@ -31,7 +31,7 @@ need_cmd() {
   fi
 }
 
-printf 'Checking Codex WhatsApp plugin at %s\n' "$plugin_root"
+printf 'Checking WhatsApp plugin at %s\n' "$plugin_root"
 
 need_cmd go
 need_cmd uv

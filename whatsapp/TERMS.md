@@ -1,7 +1,7 @@
 # Terms of Service
 
 This plugin is provided as a local, unofficial wrapper around
-`lharries/whatsapp-mcp` for personal use with Codex. It is not affiliated with,
+`lharries/whatsapp-mcp` for personal use with coding agents. It is not affiliated with,
 endorsed by, or operated by WhatsApp or Meta.
 
 ## User Responsibility

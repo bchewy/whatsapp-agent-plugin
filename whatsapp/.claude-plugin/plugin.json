@@ -1,0 +1,16 @@
+{
+  "name": "whatsapp",
+  "version": "0.2.0",
+  "description": "Personal WhatsApp account tools over MCP: search contacts/chats/messages, download media, and send messages through a local linked-device bridge (wrapper around lharries/whatsapp-mcp).",
+  "author": {
+    "name": "Brian Chew"
+  },
+  "homepage": "https://github.com/bchewy/whatsapp-agent-plugin",
+  "repository": "https://github.com/bchewy/whatsapp-agent-plugin",
+  "license": "MIT",
+  "keywords": [
+    "whatsapp",
+    "mcp",
+    "messaging"
+  ]
+}

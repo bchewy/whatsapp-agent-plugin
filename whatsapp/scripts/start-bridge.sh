@@ -27,7 +27,7 @@ State directory: ${WHATSAPP_MCP_STORE_DIR}
 On first run, scan the QR code shown in this terminal from WhatsApp:
 Settings > Linked Devices > Link a Device.
 
-Keep this process running while Codex uses the WhatsApp MCP tools.
+Keep this process running while your agent uses the WhatsApp MCP tools.
 EOF
 
 cd "$bridge_dir"

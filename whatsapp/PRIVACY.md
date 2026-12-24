@@ -14,16 +14,16 @@ ${XDG_DATA_HOME:-$HOME/.local/share}/codex-whatsapp-plugin/store/
 
 You can override this location with `WHATSAPP_MCP_STORE_DIR`.
 
-## What Codex Can Access
+## What Your Agent Can Access
 
-When the plugin is enabled, Codex can use the local MCP tools to search chats,
+When the plugin is enabled, your agent can use the local MCP tools to search chats,
 read indexed messages and events, inspect contacts, download requested media,
 and send messages or media after explicit confirmation.
 
 The plugin does not upload your WhatsApp database or bridge token to a plugin
 service. Data is read from the local bridge and local SQLite indexes on the
-machine where the plugin runs. Codex conversation handling is governed by the
-privacy terms of the Codex/OpenAI environment you use it in.
+machine where the plugin runs. Conversation handling is governed by the
+privacy terms of the agent you use it in (for example Codex, Claude Code or Grok).
 
 ## Sensitive Data
 

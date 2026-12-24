@@ -100,6 +100,20 @@ class ListChatsTests(unittest.TestCase):
         self.assertEqual(chats[0].last_sender, "111@s.whatsapp.net")
         self.assertEqual(chats[0].last_is_from_me, 0)
 
+    def test_list_messages_lists_shared_context_once(self):
+        output = whatsapp.list_messages()
+
+        self.assertEqual(output.count("older message"), 1)
+        self.assertEqual(output.count("latest message"), 1)
+
+    def test_missing_index_is_an_error_and_is_not_created(self):
+        missing = os.path.join(self.temp_dir.name, "never-paired.db")
+        whatsapp.MESSAGES_DB_PATH = missing
+
+        with self.assertRaisesRegex(RuntimeError, "start-bridge.sh"):
+            whatsapp.list_chats()
+        self.assertFalse(os.path.exists(missing))
+
 
 if __name__ == "__main__":
     unittest.main()
