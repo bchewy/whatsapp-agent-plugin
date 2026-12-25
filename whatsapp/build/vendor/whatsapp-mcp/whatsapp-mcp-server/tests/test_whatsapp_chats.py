@@ -100,6 +100,52 @@ class ListChatsTests(unittest.TestCase):
         self.assertEqual(chats[0].last_sender, "111@s.whatsapp.net")
         self.assertEqual(chats[0].last_is_from_me, 0)
 
+    def test_list_messages_lists_shared_context_once(self):
+        output = whatsapp.list_messages()
+
+        self.assertEqual(output.count("older message"), 1)
+        self.assertEqual(output.count("latest message"), 1)
+
+    def test_missing_index_is_an_error_and_is_not_created(self):
+        missing = os.path.join(self.temp_dir.name, "never-paired.db")
+        whatsapp.MESSAGES_DB_PATH = missing
+
+        with self.assertRaisesRegex(RuntimeError, "start-bridge.sh"):
+            whatsapp.list_chats()
+        self.assertFalse(os.path.exists(missing))
+
+    def _add_device_db(self, *devices):
+        conn = sqlite3.connect(os.path.join(self.temp_dir.name, "whatsapp.db"))
+        conn.execute("CREATE TABLE whatsmeow_device (jid TEXT PRIMARY KEY)")
+        conn.executemany("INSERT INTO whatsmeow_device VALUES (?)", [(d,) for d in devices])
+        conn.commit()
+        conn.close()
+
+    def _clear_index(self):
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("DELETE FROM messages")
+        conn.execute("DELETE FROM chats")
+        conn.commit()
+        conn.close()
+
+    def test_empty_index_without_a_linked_phone_asks_for_pairing(self):
+        self._clear_index()
+        self._add_device_db()
+
+        with self.assertRaisesRegex(RuntimeError, "not paired"):
+            whatsapp.list_chats()
+
+    def test_empty_index_with_a_linked_phone_is_just_empty(self):
+        self._clear_index()
+        self._add_device_db("111@s.whatsapp.net")
+
+        self.assertEqual(whatsapp.list_chats(), [])
+
+    def test_history_stays_readable_after_a_logout(self):
+        self._add_device_db()
+
+        self.assertEqual(len(whatsapp.list_chats()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

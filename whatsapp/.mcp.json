@@ -3,12 +3,12 @@
     "whatsapp": {
       "type": "stdio",
       "command": "bash",
-      "args": ["./scripts/run-mcp.sh"],
-      "cwd": "./",
-      "startup_timeout_sec": 60,
-      "tool_timeout_sec": 120,
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/scripts/run-mcp.sh"
+      ],
       "env": {
-        "PYTHONUNBUFFERED": "1"
+        "PYTHONUNBUFFERED": "1",
+        "UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/uv-env"
       }
     }
   }

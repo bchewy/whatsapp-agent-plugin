@@ -55,6 +55,52 @@ def _bridge_ready() -> Tuple[bool, str]:
     except json.JSONDecodeError:
         return False, f"WhatsApp bridge health check returned invalid JSON: {response.text}"
 
+def _never_paired(messages_conn: sqlite3.Connection) -> bool:
+    """True when the bridge created its databases but no phone was ever linked.
+
+    An index with chats stays readable after a logout, so only an empty one counts.
+    """
+    if messages_conn.execute("SELECT 1 FROM chats LIMIT 1").fetchone():
+        return False
+    device_db = os.path.join(os.path.dirname(MESSAGES_DB_PATH), "whatsapp.db")
+    if not os.path.isfile(device_db):
+        return False
+    try:
+        device_conn = sqlite3.connect(device_db)
+        try:
+            return device_conn.execute("SELECT 1 FROM whatsmeow_device LIMIT 1").fetchone() is None
+        finally:
+            device_conn.close()
+    except sqlite3.Error:
+        # Locked or not migrated yet: pairing state is unknown, so do not claim it.
+        return False
+
+def _connect_messages_db() -> sqlite3.Connection:
+    """Open the message index, or say why there is none.
+
+    sqlite3.connect() would create a missing file, and the read tools would then
+    report "no results" on a machine that was never paired.
+    """
+    pairing_help = (
+        "Run scripts/start-bridge.sh from the plugin directory in a visible terminal "
+        "and scan the QR code."
+    )
+    if not os.path.isfile(MESSAGES_DB_PATH) or os.path.getsize(MESSAGES_DB_PATH) == 0:
+        raise RuntimeError(
+            f"No WhatsApp message index at {MESSAGES_DB_PATH}. The bridge has not been "
+            f"paired or has not finished its first start. {pairing_help}"
+        )
+    conn = sqlite3.connect(MESSAGES_DB_PATH)
+    try:
+        never_paired = _never_paired(conn)
+    except sqlite3.Error:
+        conn.close()
+        raise
+    if never_paired:
+        conn.close()
+        raise RuntimeError(f"WhatsApp is not paired with a phone yet. {pairing_help}")
+    return conn
+
 def _canonical_media_path(media_path: str) -> Tuple[Optional[str], Optional[str]]:
     expanded_path = os.path.expanduser(media_path)
     if not os.path.isabs(expanded_path):
@@ -127,7 +173,7 @@ class MessageContext:
 
 def get_sender_name(sender_jid: str) -> str:
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = _connect_messages_db()
         cursor = conn.cursor()
         
         # First try matching by exact JID
@@ -276,7 +322,7 @@ def list_events(
 ) -> List[WhatsAppEvent]:
     """Get native WhatsApp events captured by the bridge."""
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = _connect_messages_db()
         cursor = conn.cursor()
 
         query_parts = ["""
@@ -581,7 +627,7 @@ def list_messages(
 ) -> List[Message]:
     """Get messages matching the specified criteria with optional context."""
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = _connect_messages_db()
         cursor = conn.cursor()
         
         # Build base query
@@ -654,11 +700,15 @@ def list_messages(
         if include_context and result:
             # Add context for each message
             messages_with_context = []
+            seen = set()
             for msg in result:
                 context = get_message_context(msg.id, context_before, context_after)
-                messages_with_context.extend(context.before)
-                messages_with_context.append(context.message)
-                messages_with_context.extend(context.after)
+                # Neighbouring matches share context, so list each message once.
+                for item in (*context.before, context.message, *context.after):
+                    key = (item.chat_jid, item.id)
+                    if key not in seen:
+                        seen.add(key)
+                        messages_with_context.append(item)
             
             return format_messages_list(messages_with_context, show_chat_info=True)
             
@@ -680,7 +730,7 @@ def get_message_context(
 ) -> MessageContext:
     """Get context around a specific message."""
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = _connect_messages_db()
         cursor = conn.cursor()
         
         # Get the target message first
@@ -779,7 +829,7 @@ def list_chats(
 ) -> List[Chat]:
     """Get chats matching the specified criteria."""
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = _connect_messages_db()
         cursor = conn.cursor()
         
         if include_last_message:
@@ -862,7 +912,7 @@ def list_chats(
 def search_contacts(query: str) -> List[Contact]:
     """Search contacts by name or phone number."""
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = _connect_messages_db()
         cursor = conn.cursor()
         
         # Split query into characters to support partial matching
@@ -910,7 +960,7 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Chat]:
         page: Page number for pagination (default 0)
     """
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = _connect_messages_db()
         cursor = conn.cursor()
         
         cursor.execute("""
@@ -955,7 +1005,7 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Chat]:
 def get_last_interaction(jid: str) -> str:
     """Get most recent message involving the contact."""
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = _connect_messages_db()
         cursor = conn.cursor()
         
         cursor.execute("""
@@ -1004,7 +1054,7 @@ def get_last_interaction(jid: str) -> str:
 def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Chat]:
     """Get chat metadata by JID."""
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = _connect_messages_db()
         cursor = conn.cursor()
         
         query = """
@@ -1052,7 +1102,7 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Chat]
 def get_direct_chat_by_contact(sender_phone_number: str) -> Optional[Chat]:
     """Get chat metadata by sender phone number."""
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = _connect_messages_db()
         cursor = conn.cursor()
         
         cursor.execute("""

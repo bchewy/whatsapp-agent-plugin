@@ -23,7 +23,10 @@ export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-$uv_cache_dir/whatsapp-
 source "$script_dir/bridge-env.sh"
 
 if [ "${WHATSAPP_BRIDGE_AUTO_START:-1}" != "0" ]; then
-  bash "$script_dir/ensure-bridge.sh" || true
+  # Run in the background: the first start compiles the bridge, and waiting for
+  # it here makes clients give up on the MCP handshake. stdout belongs to the MCP
+  # protocol, so everything goes to stderr.
+  bash "$script_dir/ensure-bridge.sh" </dev/null >&2 &
 fi
 
 exec uv --directory "$mcp_dir" run main.py

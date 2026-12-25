@@ -1,6 +1,7 @@
 import re
 from typing import List, Dict, Any, Optional
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 from whatsapp import (
     search_contacts as whatsapp_search_contacts,
     list_messages as whatsapp_list_messages,
@@ -25,6 +26,17 @@ from whatsapp import (
 # Initialize FastMCP server
 mcp = FastMCP("whatsapp")
 
+# Tools return dataclasses and preformatted text, which do not match their
+# declared return types. mcp 1.10+ validates typed results, so every tool sets
+# structured_output=False and keeps returning plain text content.
+
+# Hints that clients use to decide which calls can run without asking the user.
+# They are not a security boundary: the confirm_* arguments stay the real gate.
+READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
+ADDITIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True)
+# Removes or revokes something, e.g. resetting an invite link kills the old one.
+DESTRUCTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True)
+
 RAW_PHONE_ADD_RISK_MESSAGE = (
     "Refusing direct group adds by raw phone number by default. WhatsApp has "
     "been observed to log out linked devices after participant-level 403 errors "
@@ -47,7 +59,7 @@ RAW_PHONE_INVITE_DM_RISK_MESSAGE = (
     "explicitly accepting that risk."
 )
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
 def search_contacts(query: str) -> List[Dict[str, Any]]:
     """Search WhatsApp contacts by name or phone number.
     
@@ -57,7 +69,7 @@ def search_contacts(query: str) -> List[Dict[str, Any]]:
     contacts = whatsapp_search_contacts(query)
     return contacts
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
 def list_messages(
     after: Optional[str] = None,
     before: Optional[str] = None,
@@ -98,7 +110,7 @@ def list_messages(
     )
     return messages
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
 def list_events(
     after: Optional[str] = None,
     before: Optional[str] = None,
@@ -130,7 +142,8 @@ def list_events(
     )
     return events
 
-@mcp.tool()
+# Reads only, but brings WhatsApp Desktop to the front and scrolls its window.
+@mcp.tool(annotations=ADDITIVE, structured_output=False)
 def list_desktop_events(
     query: Optional[str] = None,
     limit: int = 100,
@@ -156,7 +169,7 @@ def list_desktop_events(
         scroll_pages=scroll_pages
     )
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE, structured_output=False)
 def backfill_events(
     chat_jid: str,
     count: int = 50
@@ -173,7 +186,7 @@ def backfill_events(
     """
     return whatsapp_backfill_events(chat_jid=chat_jid, count=count)
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
 def list_chats(
     query: Optional[str] = None,
     limit: int = 20,
@@ -199,7 +212,7 @@ def list_chats(
     )
     return chats
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
 def get_chat(chat_jid: str, include_last_message: bool = True) -> Dict[str, Any]:
     """Get WhatsApp chat metadata by JID.
     
@@ -210,7 +223,7 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Dict[str, Any]
     chat = whatsapp_get_chat(chat_jid, include_last_message)
     return chat
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
 def get_direct_chat_by_contact(sender_phone_number: str) -> Dict[str, Any]:
     """Get WhatsApp chat metadata by sender phone number.
     
@@ -220,7 +233,7 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Dict[str, Any]:
     chat = whatsapp_get_direct_chat_by_contact(sender_phone_number)
     return chat
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
 def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Dict[str, Any]]:
     """Get all WhatsApp chats involving the contact.
     
@@ -232,7 +245,7 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Dict[str
     chats = whatsapp_get_contact_chats(jid, limit, page)
     return chats
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
 def get_last_interaction(jid: str) -> str:
     """Get most recent WhatsApp message involving the contact.
     
@@ -242,7 +255,7 @@ def get_last_interaction(jid: str) -> str:
     message = whatsapp_get_last_interaction(jid)
     return message
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
 def get_message_context(
     message_id: str,
     before: int = 5,
@@ -258,7 +271,7 @@ def get_message_context(
     context = whatsapp_get_message_context(message_id, before, after)
     return context
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE, structured_output=False)
 def send_message(
     recipient: str,
     message: str,
@@ -295,7 +308,7 @@ def send_message(
         "message": status_message
     }
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE, structured_output=False)
 def send_file(recipient: str, media_path: str, confirm_send: bool = False) -> Dict[str, Any]:
     """Send a file such as a picture, raw audio, video or document via WhatsApp.
 
@@ -323,7 +336,7 @@ def send_file(recipient: str, media_path: str, confirm_send: bool = False) -> Di
         "message": status_message
     }
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE, structured_output=False)
 def send_audio_message(recipient: str, media_path: str, confirm_send: bool = False) -> Dict[str, Any]:
     """Send any audio file as a WhatsApp audio message to the specified recipient.
 
@@ -351,7 +364,7 @@ def send_audio_message(recipient: str, media_path: str, confirm_send: bool = Fal
         "message": status_message
     }
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE, structured_output=False)
 def add_group_participants(
     group_jid: str,
     participants: List[str],
@@ -439,7 +452,7 @@ def _build_invite_message(template: Optional[str], invite_link: str) -> str:
         return f"{template.rstrip()}\n\n{invite_link}"
     return f"I couldn't add you directly to the WhatsApp group, so here's the invite link: {invite_link}"
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE, structured_output=False)
 def add_or_invite_group_participants(
     group_jid: str,
     participants: List[str],
@@ -569,7 +582,7 @@ def add_or_invite_group_participants(
         "invites_sent": invites_sent
     }
 
-@mcp.tool()
+@mcp.tool(annotations=DESTRUCTIVE, structured_output=False)
 def get_group_invite_link(
     group_jid: str,
     reset: bool = False,
@@ -617,7 +630,7 @@ def get_group_invite_link(
         "invite_link": invite_link
     }
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE, structured_output=False)
 def create_group(
     name: str,
     participants: List[str],
@@ -663,7 +676,7 @@ def create_group(
         "participants": participant_results
     }
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE, structured_output=False)
 def download_media(message_id: str, chat_jid: str) -> Dict[str, Any]:
     """Download media from a WhatsApp message and get the local file path.
     
